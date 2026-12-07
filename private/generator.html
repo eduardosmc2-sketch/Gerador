@@ -25,6 +25,15 @@ td,th{border-bottom-color:#365265}
 .error{color:#ffb8bf}
 .warn{background:#48391f;color:#ffe5a6}
 #user-manual,#xml-editor{width:min(860px,94vw);max-height:88vh;overflow:auto;background:#132e3d;color:#f3fbff;border:1px solid #365265;border-radius:12px;padding:0 22px 22px;line-height:1.55}
+#xml-editor{width:min(1450px,96vw)}
+.xml-editor-grid{max-height:52vh}
+.xml-editor-grid table{min-width:840px}
+.xml-editor-grid tbody th,.xml-editor-grid td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.xml-editor-grid tbody th{position:static}
+.xml-editor-grid td:nth-child(4){min-width:160px}
+.xml-editor-grid td:nth-child(5){min-width:210px}
+.xml-editor-grid td label{display:block;margin:0 0 6px}
+.xml-editor-grid td input{width:100%;min-width:0}
 #user-manual::backdrop,#xml-editor::backdrop{background:#081923bb}
 .manual-header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#132e3d;padding:12px 0;border-bottom:1px solid #365265}
 .manual-header h2{margin:0;font-size:1.25rem}
@@ -156,7 +165,7 @@ td,th{border-bottom-color:#365265}
     <h3 id="manual-projeto">Salvar e retomar um projeto</h3>
     <p><strong>Salvar projeto</strong> baixa um JSON com a lista de pontos, IDs BACnet, alarmes, comandos associados e opções do export de controladores. Você pode salvar um rascunho enquanto ainda estiver configurando.</p>
     <p><strong>Abrir projeto</strong> carrega esse JSON e recupera os ajustes, incluindo a escolha de <strong>Sem alarme</strong>. O projeto aberto substitui o que estiver na tela. Guarde o JSON para editar depois e use o XML para importar no WorkStation.</p>
-    <p><strong>Abrir XML do EBO</strong> abre um export ObjectSet para revisão. Busque um objeto, edite a descrição ou as propriedades apresentadas, clique em <strong>Aplicar alterações do objeto</strong> e baixe o XML revisado. O editor trabalha em uma cópia e conserva nomes, referências e objetos não editados.</p>
+    <p><strong>Abrir XML do EBO</strong> abre um export ObjectSet para revisão. Use a busca para localizar a linha do objeto. Edite a descrição ou as propriedades na tabela e clique em <strong>Baixar XML revisado</strong> para gravar a cópia. O editor trabalha em uma cópia e conserva nomes, referências e objetos não editados.</p>
   </section>
   <section aria-labelledby="manual-arquivos">
     <h3 id="manual-arquivos">Gerar XML e baixar conferência</h3>
@@ -184,14 +193,18 @@ td,th{border-bottom-color:#365265}
     <h2 id="xml-edit-title">Editar XML do EBO</h2>
     <form method="dialog"><button type="submit" class="secondary">Fechar</button></form>
   </div>
-  <label>Buscar por nome, caminho ou tipo <input id="xml-edit-search" type="search" autofocus></label>
+  <label>Buscar por nome, caminho, tipo ou canal <input id="xml-edit-search" type="search" autofocus></label>
   <p id="xml-edit-count" class="muted"></p>
-  <label>Objeto <select id="xml-edit-objects" style="max-width:100%"></select></label>
-  <p id="xml-edit-type" class="muted"></p>
-  <form id="xml-edit-fields" hidden>
-    <div id="xml-edit-fields-list" class="toolbar"></div>
-    <button type="submit" class="secondary">Aplicar alterações do objeto</button>
-  </form>
+  <div class="scroll xml-editor-grid">
+    <table>
+      <thead><tr><th scope="col">Objeto e caminho</th><th scope="col">Tipo</th><th scope="col">Canal</th><th scope="col">Descrição</th><th scope="col">Configuração</th></tr></thead>
+      <tbody id="xml-edit-rows"></tbody>
+    </table>
+  </div>
+  <div class="toolbar">
+    <button type="button" class="secondary" id="xml-edit-prev">Anterior</button>
+    <button type="button" class="secondary" id="xml-edit-next">Próxima</button>
+  </div>
   <p id="xml-edit-status" role="status"></p>
   <button type="button" id="xml-edit-download">Baixar XML revisado</button>
 </dialog>
@@ -404,23 +417,43 @@ function xmlEditorStatus(message,error=false){
   $('xml-edit-status').textContent=message;
 }
 
+const xmlPageSize=35;
+function xmlTerminal({node}){
+  const terminal=Array.from(node.children).find(child=>child.tagName==='PI'&&child.getAttribute('Name')==='Terminal');
+  return terminal?.querySelector('Reference')?.getAttribute('Object')?.split('/').pop()||'';
+}
 function renderXmlObjects(){
   const filter=key($('xml-edit-search').value);
-  const matches=xmlEdit.objects.map((entry,index)=>({entry,index})).filter(({entry})=>key(entry.path+' '+entry.type).includes(filter));
-  const visible=matches.slice(0,200);
-  $('xml-edit-count').textContent=matches.length+' objeto(s) encontrado(s)'+(matches.length>visible.length?' · refine a busca para ver os demais':'');
-  $('xml-edit-objects').innerHTML='<option value="">Selecione um objeto</option>'+visible.map(({entry,index})=>
-    '<option value="'+index+'">'+esc(entry.path)+'</option>').join('');
-  renderXmlFields();
+  const matches=xmlEdit.objects.map((entry,index)=>({entry,index})).filter(({entry})=>
+    key(entry.path+' '+entry.type+' '+xmlTerminal(entry)).includes(filter));
+  const lastPage=Math.max(0,Math.ceil(matches.length/xmlPageSize)-1);
+  xmlEdit.page=Math.min(xmlEdit.page,lastPage);
+  const start=xmlEdit.page*xmlPageSize;
+  const visible=matches.slice(start,start+xmlPageSize);
+  $('xml-edit-count').textContent=(visible.length?start+1:0)+'–'+(start+visible.length)+' de '+matches.length+
+    ' objetos · '+xmlEdit.pending.size+' linha(s) editada(s)';
+  $('xml-edit-prev').disabled=xmlEdit.page===0;
+  $('xml-edit-next').disabled=xmlEdit.page===lastPage;
+  $('xml-edit-rows').innerHTML=visible.length?visible.map(({entry,index})=>{
+    const [description,...fields]=xmlObjectFields(entry);
+    const changes=xmlEdit.pending.get(index);
+    const input=field=>'<input data-index="'+index+'" data-key="'+esc(field.key)+'" aria-label="'+
+      esc(field.label+' · '+entry.path)+'" value="'+esc(changes?.get(field.key)??field.value)+'"'+
+      (field.child?' inputmode="decimal"':'')+'>';
+    return '<tr><th scope="row">'+esc(entry.path)+'</th><td>'+esc(entry.type||'—')+'</td><td>'+
+      esc(xmlTerminal(entry)||'—')+'</td><td>'+input(description)+'</td><td>'+
+      (fields.map(field=>'<label>'+esc(field.label)+' '+input(field)+'</label>').join('')||'—')+'</td></tr>';
+  }).join(''):'<tr><td colspan="5">Nenhum objeto encontrado.</td></tr>';
 }
-
-function renderXmlFields(){
-  const index=$('xml-edit-objects').value;
-  const entry=index===''?null:xmlEdit.objects[Number(index)];
-  $('xml-edit-type').textContent=entry?.type||'';
-  $('xml-edit-fields').hidden=!entry;
-  $('xml-edit-fields-list').innerHTML=entry?xmlObjectFields(entry).map(field=>
-    '<label>'+esc(field.label)+' <input name="'+esc(field.key)+'" value="'+esc(field.value)+'"'+(field.child?' inputmode="decimal"':'')+'></label>').join(''):'';
+function exportXmlGrid(editor){
+  const copy=readXmlExport(serial(editor.document));
+  for(const [index,changes] of editor.pending){
+    const entry=copy.objects[index],fields=xmlObjectFields(entry);
+    const values=Object.fromEntries(fields.map(field=>[field.key,changes.get(field.key)??field.value]));
+    try{applyXmlObject(entry,fields,values,copy.objects);}
+    catch(error){throw Error(entry.path+' · '+error.message);}
+  }
+  return '<?xml version="1.0" encoding="UTF-8"?>\n'+serial(copy.document).replace(/^<\?xml[^?]*\?>\s*/,'');
 }
 
 $('xml-open').onclick=()=>$('xml-file').click();
@@ -433,36 +466,37 @@ $('xml-file').onchange=async event=>{
     $('xml-open-status').textContent='';
     const content=await file.text();
     if(request!==xmlUpload)return;
-    xmlEdit={...readXmlExport(content),filename:file.name};
+    xmlEdit={...readXmlExport(content),filename:file.name,pending:new Map(),page:0};
     $('xml-edit-search').value='';
     $('xml-edit-title').textContent='Editar XML do EBO · '+file.name;
-    xmlEditorStatus('Faça os ajustes e baixe uma cópia revisada.');
+    xmlEditorStatus('Edite os campos na tabela e baixe uma cópia revisada.');
     renderXmlObjects();
     if(!$('xml-editor').open)$('xml-editor').showModal();
   }catch(error){
     if(request===xmlUpload)$('xml-open-status').textContent=error.message;
   }
 };
-$('xml-edit-search').oninput=renderXmlObjects;
-$('xml-edit-objects').onchange=renderXmlFields;
-$('xml-edit-fields').onsubmit=event=>{
-  event.preventDefault();
-  const index=$('xml-edit-objects').value;
-  if(index==='')return;
-  const entry=xmlEdit.objects[Number(index)],fields=xmlObjectFields(entry);
-  try{
-    const values=Object.fromEntries(new FormData(event.currentTarget));
-    applyXmlObject(entry,fields,values,xmlEdit.objects);
-    renderXmlFields();
-    xmlEditorStatus('Alteração aplicada à cópia em edição.');
-  }catch(error){xmlEditorStatus(error.message,true);}
+$('xml-edit-search').oninput=()=>{xmlEdit.page=0;renderXmlObjects();};
+$('xml-edit-prev').onclick=()=>{xmlEdit.page--;renderXmlObjects();};
+$('xml-edit-next').onclick=()=>{xmlEdit.page++;renderXmlObjects();};
+$('xml-edit-rows').oninput=event=>{
+  const {index,key}=event.target.dataset;
+  if(index===undefined||key===undefined)return;
+  const row=Number(index);
+  const original=xmlObjectFields(xmlEdit.objects[row]).find(field=>field.key===key);
+  const changes=xmlEdit.pending.get(row)||new Map();
+  if(event.target.value===original.value)changes.delete(key);
+  else changes.set(key,event.target.value);
+  if(changes.size)xmlEdit.pending.set(row,changes);
+  else xmlEdit.pending.delete(row);
+  xmlEditorStatus(xmlEdit.pending.size+' linha(s) editada(s). Baixe o XML revisado para salvar a cópia.');
 };
 $('xml-edit-download').onclick=()=>{
-  const content=serial(xmlEdit.document).replace(/^<\?xml[^?]*\?>\s*/,'');
-  download('<?xml version="1.0" encoding="UTF-8"?>\n'+content,
-    xmlEdit.filename.replace(/\.xml$/i,'')+'_revisado.xml','application/xml');
+  try{
+    download(exportXmlGrid(xmlEdit),xmlEdit.filename.replace(/\.xml$/i,'')+'_revisado.xml','application/xml');
+    xmlEditorStatus('XML revisado gerado.');
+  }catch(error){xmlEditorStatus(error.message,true);}
 };
-
 $('manual-open').onclick=()=>$('user-manual').showModal();
 function fail(e){$('message').className='error';$('message').textContent=e.message;$('generate').disabled=true;}
 $('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';rows=[];$('source').textContent='Lendo arquivo…';render();try{if(!f)return;if(f.size>20e6)throw Error('Limite de 20 MB.');const matrix=f.name.toLowerCase().endsWith('.xlsx')?await readXlsx(await f.arrayBuffer()):parseDelimited(await f.text(),';');load(matrix,f.name);}catch(e){fail(e);}};
